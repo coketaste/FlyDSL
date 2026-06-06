@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Testing &amp; Benchmarks — FlyDSL Wiki</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="index.html"><span class="logo">Fly</span> FlyDSL</a>
+    <p class="tagline">Flexible Layout Python DSL</p>
+    <nav>
+      <div class="nav-group">
+        <h4>Start</h4>
+        <a href="index.html">Overview</a>
+        <a href="structure.html">Repository Structure</a>
+      </div>
+      <div class="nav-group">
+        <h4>Core Concepts</h4>
+        <a href="architecture.html">Architecture &amp; Pipeline</a>
+        <a href="layout-system.html">Layout System</a>
+      </div>
+      <div class="nav-group">
+        <h4>Building Kernels</h4>
+        <a href="kernel-authoring.html">Kernel Authoring</a>
+        <a href="kernels.html">Pre-built Kernels</a>
+        <a href="testing.html" class="active">Testing &amp; Benchmarks</a>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="content">
+    <div class="crumbs"><a href="index.html">Overview</a> / Testing &amp; Benchmarks</div>
+    <h1>Testing &amp; Benchmarks</h1>
+    <p class="lead">
+      Test categories, the benchmark harness, performance utilities, and IR-dump workflows.
+    </p>
+
+    <h2>Test Categories</h2>
+    <table>
+      <thead><tr><th>Category</th><th>Location</th><th>GPU?</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><strong>MLIR lit tests</strong></td><td><code>tests/mlir/{LayoutAlgebra,Conversion,Transforms}/</code></td><td>No</td><td>Verify Fly dialect lowering via <code>fly-opt</code> (FileCheck)</td></tr>
+        <tr><td><strong>GPU kernel tests</strong></td><td><code>tests/kernels/test_*.py</code></td><td>Yes</td><td>Full compile → GPU execution → validate vs PyTorch</td></tr>
+        <tr><td><strong>Unit tests</strong></td><td><code>tests/unit/</code></td><td>Varies</td><td>Backend-agnostic, compile-tier, and device-tier mix</td></tr>
+        <tr><td><strong>System tests</strong></td><td><code>tests/system/</code></td><td>Varies</td><td>Cross-cutting compile / system tests</td></tr>
+        <tr><td><strong>Python / AOT examples</strong></td><td><code>tests/python/examples/</code></td><td>Varies</td><td>Python MLIR generation + AOT pre-compilation</td></tr>
+      </tbody>
+    </table>
+
+    <div class="note">
+      <strong>MLIR lit tests</strong> live in three dirs:
+      <code>LayoutAlgebra/</code> (coalesce, composition, construction, coordinate, divide, int_tuple,
+      product, size_cosize), <code>Conversion/</code> (gpu_ops, memref_*, mma_atom, pointer_ops,
+      type_conversion), <code>Transforms/</code> (canonicalize, layout_lowering). They run via
+      <code>scripts/run_tests.sh</code>, not pytest.
+    </div>
+
+    <h2>Running Tests</h2>
+    <pre><code><span class="c"># Full suite: pytest + examples + MLIR FileCheck</span>
+bash scripts/run_tests.sh
+RUN_TESTS_FULL=<span class="n">1</span> bash scripts/run_tests.sh        <span class="c"># include large_shape tests</span>
+
+<span class="c"># Direct pytest</span>
+python3 -m pytest tests/kernels/ tests/unit/ tests/system/ -m <span class="s">"not large_shape"</span> -v
+python3 -m pytest tests/kernels/test_pa.py -v
+
+<span class="c"># Run a single MLIR lit test</span>
+cmake --build build-fly --target fly-opt -j$(nproc)
+build-fly/bin/fly-opt --fly-canonicalize tests/mlir/LayoutAlgebra/construction.mlir</code></pre>
+    <p class="muted"><code>run_tests.sh</code> auto-selects the GPU with the most free VRAM when
+       <code>HIP_VISIBLE_DEVICES</code> is unset, and sets <code>FLYDSL_RUN_QUANT=1</code>.</p>
+
+    <h2>Benchmark Harness <span class="muted">(<code>scripts/run_benchmark.sh</code>)</span></h2>
+    <pre><code>bash scripts/run_benchmark.sh                  <span class="c"># default: GEMM</span>
+bash scripts/run_benchmark.sh softmax          <span class="c"># only softmax</span>
+bash scripts/run_benchmark.sh gemm moe         <span class="c"># GEMM and MoE</span>
+bash scripts/run_benchmark.sh --only softmax,layernorm
+bash scripts/run_benchmark.sh --list           <span class="c"># list available ops</span></code></pre>
+    <p>Output is tabular with TB/s and TFLOPS columns; logs land in
+       <code>${BENCH_LOG_DIR:-/tmp/flydsl_bench}/</code>.</p>
+    <pre><code>op             shape                  dtype     TB/s     TFLOPS
+-------------- ---------------------- -------- -------- --------
+gemm           16x40960x5120          fp8       1.234    56.789</code></pre>
+
+    <h2>Performance Utilities <span class="muted">(<code>tests/test_common.py</code>)</span></h2>
+    <table>
+      <thead><tr><th>Helper</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><code>@perftest(num_iters, num_warmup, testGraph, num_rotate_args)</code></td><td>Timed test decorator — memory profiling, CUDA-event timing, HIPGraph capture</td></tr>
+        <tr><td><code>checkAllclose(out, ref, rtol, atol, tol_err_ratio)</code></td><td>Returns mismatch ratio in [0,1] (0 = pass)</td></tr>
+        <tr><td><code>verify_output(c_out, c_ref, atol, rtol, msg)</code></td><td>High-level validation wrapper</td></tr>
+        <tr><td><code>bench_gpu_us_torch(fn, warmup, iters)</code></td><td>Device time via torch CUDA events (<code>benchmark_common.py</code>)</td></tr>
+      </tbody>
+    </table>
+
+    <h2>GPU Kernel Test Pattern</h2>
+    <pre><code><span class="k">import</span> torch
+<span class="k">import</span> flydsl.compiler <span class="k">as</span> flyc
+<span class="k">import</span> flydsl.expr <span class="k">as</span> fx
+<span class="k">from</span> flydsl.expr <span class="k">import</span> gpu
+<span class="k">from</span> tests.test_common <span class="k">import</span> checkAllclose
+
+<span class="d">@flyc.kernel</span>
+<span class="k">def</span> <span class="f">my_kernel</span>(A: fx.Tensor, B: fx.Tensor, N: fx.Constexpr[<span class="k">int</span>]): ...
+
+<span class="d">@flyc.jit</span>
+<span class="k">def</span> <span class="f">launch</span>(A, B, N: fx.Constexpr[<span class="k">int</span>], stream=fx.<span class="f">Stream</span>(<span class="k">None</span>)):
+    <span class="f">my_kernel</span>(A, B, N).<span class="f">launch</span>(grid=(N // <span class="n">256</span>,), block=(<span class="n">256</span>,), stream=stream)
+
+<span class="k">def</span> <span class="f">test_my_kernel</span>():
+    N = <span class="n">1024</span>
+    A = torch.<span class="f">randn</span>(N, device=<span class="s">"cuda"</span>, dtype=torch.float32)
+    B = torch.<span class="f">empty_like</span>(A)
+    <span class="f">launch</span>(A, B, N)
+    err = <span class="f">checkAllclose</span>(B, A, rtol=<span class="n">1e-2</span>, atol=<span class="n">1e-2</span>)
+    <span class="k">assert</span> err == <span class="n">0</span></code></pre>
+
+    <h2>Compilation Utilities <span class="muted">(<code>tests/utils.py</code>)</span></h2>
+    <ul>
+      <li><code>compile_to_hsaco(module, kernel_name)</code> — standalone compile path for tests.</li>
+      <li><code>pertoken_quant(tensor, dtype)</code> — per-token quantization (handles NaN/Inf).</li>
+      <li><code>shuffle_weight(weight, layout=(16,16))</code> — weight preshuffle for MFMA.</li>
+    </ul>
+
+    <h2>Test Config via Environment</h2>
+    <table>
+      <thead><tr><th>Variable</th><th>Used by</th><th>Effect</th></tr></thead>
+      <tbody>
+        <tr><td><code>ROCDSL_SOFTMAX_SHAPES</code></td><td><code>test_softmax.py</code></td><td>Override softmax shapes (<code>"M,N,dtype;..."</code>)</td></tr>
+        <tr><td><code>ROCDSL_LAYERNORM_SHAPES</code></td><td><code>test_layernorm.py</code></td><td>Override layernorm shapes</td></tr>
+        <tr><td><code>RUN_TESTS_FULL</code></td><td><code>run_tests.sh</code></td><td><code>1</code> = run all parametrized cases</td></tr>
+        <tr><td><code>BENCH_LOG_DIR</code></td><td><code>run_benchmark.sh</code></td><td>Benchmark log directory</td></tr>
+        <tr><td><code>FLYDSL_DUMP_IR</code> / <code>FLYDSL_DUMP_DIR</code></td><td>Compiler</td><td>Dump per-stage IR</td></tr>
+      </tbody>
+    </table>
+
+    <div class="note tip">
+      <strong>Paged-attention work</strong> starts with <code>tests/kernels/test_pa.py</code>; reference
+      semantics live in <code>reference_masked_attention()</code>, <code>torch_mha_extend()</code>, and
+      <code>torch_mha_extend2()</code>. <code>tests/arch_compat.py</code> is the source of truth for
+      RDNA-compatible vs CDNA-only examples/tests.
+    </div>
+
+    <div class="footer">Source: <code>docs/testing_benchmarking_guide.md</code>, <code>tests/README.md</code> · <code>tests/</code>, <code>scripts/</code></div>
+  </main>
+</div>
+</body>
+</html>

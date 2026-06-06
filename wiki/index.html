@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlyDSL Wiki — Overview</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <a class="brand" href="index.html"><span class="logo">Fly</span> FlyDSL</a>
+    <p class="tagline">Flexible Layout Python DSL</p>
+    <nav>
+      <div class="nav-group">
+        <h4>Start</h4>
+        <a href="index.html" class="active">Overview</a>
+        <a href="structure.html">Repository Structure</a>
+      </div>
+      <div class="nav-group">
+        <h4>Core Concepts</h4>
+        <a href="architecture.html">Architecture &amp; Pipeline</a>
+        <a href="layout-system.html">Layout System</a>
+      </div>
+      <div class="nav-group">
+        <h4>Building Kernels</h4>
+        <a href="kernel-authoring.html">Kernel Authoring</a>
+        <a href="kernels.html">Pre-built Kernels</a>
+        <a href="testing.html">Testing &amp; Benchmarks</a>
+      </div>
+    </nav>
+  </aside>
+
+  <!-- Content -->
+  <main class="content">
+    <h1>FlyDSL Codebase Wiki</h1>
+    <p class="lead">
+      FlyDSL (<strong>F</strong>lexible <strong>l</strong>a<strong>y</strong>out Python DSL) is a Python DSL
+      and an MLIR-native compiler stack for authoring high-performance AMD GPU kernels with
+      explicit layout algebra, tiling, copy atoms, and MMA atoms — lowering through the
+      <code>fly</code> and <code>FlyROCDL</code> dialects to ROCm / HSACO.
+    </p>
+
+    <div>
+      <span class="pill acc">Python DSL</span>
+      <span class="pill pur">MLIR / LLVM</span>
+      <span class="pill grn">ROCm / HIP</span>
+      <span class="pill org">CDNA3 · CDNA4 · RDNA4 · GFX12</span>
+      <span class="pill">Trace-based JIT</span>
+    </div>
+
+    <h2>What is FlyDSL?</h2>
+    <p>
+      Kernel authors write GPU kernels in Python using <code>@flyc.kernel</code> and
+      <code>@flyc.jit</code> decorators. The DSL <strong>traces</strong> these functions into an
+      MLIR module built on the first-class <code>fly</code> layout dialect, then
+      <strong>compiles</strong> through a staged pass pipeline (Fly → ROCDL → LLVM → HSACO)
+      and <strong>caches</strong> the result for fast re-use. The defining feature is its
+      <strong>layout algebra</strong>: shapes, strides, and coordinate mappings are explicit,
+      composable IR objects — inspired by CuTe — that make tiling, swizzling, and
+      vectorization first-class rather than ad-hoc index math.
+    </p>
+
+    <h2>Explore the Wiki</h2>
+    <div class="grid cols-3">
+      <a class="card" href="architecture.html">
+        <div class="ic">🏗️</div>
+        <h3>Architecture &amp; Pipeline</h3>
+        <p>The trace → MLIR → compile flow, the 3-stage pass pipeline, and the JIT runtime.</p>
+      </a>
+      <a class="card" href="layout-system.html">
+        <div class="ic">📐</div>
+        <h3>Layout System</h3>
+        <p>Shape / Stride / Layout / Coord algebra: composition, products, divides, coordinate mapping.</p>
+      </a>
+      <a class="card" href="kernel-authoring.html">
+        <div class="ic">⚙️</div>
+        <h3>Kernel Authoring</h3>
+        <p>The expression API, thread hierarchy, copy/MMA atoms, LDS, launch config, control flow.</p>
+      </a>
+      <a class="card" href="kernels.html">
+        <div class="ic">📦</div>
+        <h3>Pre-built Kernels</h3>
+        <p>GEMM, MoE, attention, norms, softmax — the production kernel library.</p>
+      </a>
+      <a class="card" href="structure.html">
+        <div class="ic">🗂️</div>
+        <h3>Repository Structure</h3>
+        <p>Where Python, C++ dialects, kernels, and tests live, and how they connect.</p>
+      </a>
+      <a class="card" href="testing.html">
+        <div class="ic">🧪</div>
+        <h3>Testing &amp; Benchmarks</h3>
+        <p>MLIR lit tests, GPU kernel tests, the benchmark harness, and IR-dump workflows.</p>
+      </a>
+    </div>
+
+    <h2>Key Components at a Glance</h2>
+    <table>
+      <thead><tr><th>Component</th><th>Role</th><th>Location</th></tr></thead>
+      <tbody>
+        <tr><td><strong>FlyDSL (Python front-end)</strong></td><td>Author kernels in Python; expression ops trace to IR</td><td><code>python/flydsl/</code></td></tr>
+        <tr><td><strong>FlyDSL Compiler</strong></td><td><code>@flyc.jit</code> / <code>@flyc.kernel</code> — trace-based JIT, AST rewriting, caching</td><td><code>python/flydsl/compiler/</code></td></tr>
+        <tr><td><strong>Expr API</strong></td><td>Layout algebra, arith, vector, gpu, buffer, rocdl ops</td><td><code>python/flydsl/expr/</code></td></tr>
+        <tr><td><strong>Fly Dialect</strong></td><td>MLIR layout IR — types &amp; algebra ops (composition, product, divide, crd2idx)</td><td><code>include/flydsl/Dialect/Fly/</code></td></tr>
+        <tr><td><strong>FlyROCDL Dialect</strong></td><td>Target copy atoms &amp; MMA atoms (MFMA, buffer copy, LDS transpose)</td><td><code>lib/Dialect/FlyROCDL/</code></td></tr>
+        <tr><td><strong>Conversion</strong></td><td>Fly → ROCDL lowering passes</td><td><code>lib/Conversion/FlyToROCDL/</code></td></tr>
+        <tr><td><strong>Runtime</strong></td><td>ExecutionEngine wrapper, device/arch detection, ROCm runtime</td><td><code>python/flydsl/runtime/</code>, <code>lib/Runtime/ROCm/</code></td></tr>
+        <tr><td><strong>Kernels</strong></td><td>Production GPU kernels (importable as <code>kernels.*</code>)</td><td><code>kernels/</code></td></tr>
+      </tbody>
+    </table>
+
+    <h2>The Big Picture</h2>
+    <p>FlyDSL is a layered stack — each layer lowers into the one below it:</p>
+    <div class="stack">
+      <div class="layer l1"><span class="lbl">Python DSL</span><span class="desc"><code>@flyc.kernel</code> / <code>@flyc.jit</code> functions using <code>flydsl.expr</code> ops</span></div>
+      <div class="layer l2"><span class="lbl">Trace + AST rewrite</span><span class="desc">Python <code>for</code>/<code>if</code> → <code>scf</code>; executes the body to emit MLIR ops</span></div>
+      <div class="layer l3"><span class="lbl">Fly dialect (MLIR)</span><span class="desc">Layout IR: <code>!fly.layout</code>, <code>!fly.int_tuple</code>, copy/MMA atoms + algebra ops</span></div>
+      <div class="layer l4"><span class="lbl">FlyROCDL → ROCDL → LLVM</span><span class="desc">Atoms → <code>rocdl.mfma.*</code> / <code>buffer_load</code>; standard MLIR lowering to LLVM</span></div>
+      <div class="layer l5"><span class="lbl">HSACO (fatbin)</span><span class="desc">AMD GPU binary, executed via MLIR ExecutionEngine, cached to disk</span></div>
+    </div>
+
+    <h2>Supported Hardware</h2>
+    <table>
+      <thead><tr><th>Arch</th><th>Chips</th><th>Wave</th><th>MMA</th><th>LDS / CU</th></tr></thead>
+      <tbody>
+        <tr><td><code>gfx942</code></td><td>MI300X / MI308X</td><td>64</td><td>MFMA (CDNA3)</td><td>64 KB</td></tr>
+        <tr><td><code>gfx950</code></td><td>MI350 / MI355X</td><td>64</td><td>MFMA (CDNA4) — FP4, MFMA scale</td><td>160 KB</td></tr>
+        <tr><td><code>gfx1201</code></td><td>Radeon AI PRO R9700</td><td>32</td><td>WMMA (RDNA4)</td><td>64 KB</td></tr>
+        <tr><td><code>gfx1250</code></td><td>MI450</td><td>32</td><td>WMMA / TDM (GFX12)</td><td>320 KB</td></tr>
+      </tbody>
+    </table>
+
+    <div class="note tip">
+      <strong>New here?</strong> Read <a href="architecture.html">Architecture &amp; Pipeline</a> to understand
+      how a Python function becomes a GPU binary, then <a href="layout-system.html">Layout System</a> for the
+      algebra that powers everything, and finally <a href="kernel-authoring.html">Kernel Authoring</a> to start writing kernels.
+    </div>
+
+    <div class="footer">
+      FlyDSL Codebase Wiki · generated from in-repo documentation &amp; source.
+      Canonical docs live in <code>docs/</code> and deploy to
+      <a href="https://rocm.github.io/FlyDSL">rocm.github.io/FlyDSL</a>.
+    </div>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Layout System — FlyDSL Wiki</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="index.html"><span class="logo">Fly</span> FlyDSL</a>
+    <p class="tagline">Flexible Layout Python DSL</p>
+    <nav>
+      <div class="nav-group">
+        <h4>Start</h4>
+        <a href="index.html">Overview</a>
+        <a href="structure.html">Repository Structure</a>
+      </div>
+      <div class="nav-group">
+        <h4>Core Concepts</h4>
+        <a href="architecture.html">Architecture &amp; Pipeline</a>
+        <a href="layout-system.html" class="active">Layout System</a>
+      </div>
+      <div class="nav-group">
+        <h4>Building Kernels</h4>
+        <a href="kernel-authoring.html">Kernel Authoring</a>
+        <a href="kernels.html">Pre-built Kernels</a>
+        <a href="testing.html">Testing &amp; Benchmarks</a>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="content">
+    <div class="crumbs"><a href="index.html">Overview</a> / Layout System</div>
+    <h1>Layout System</h1>
+    <p class="lead">
+      The layout algebra is the heart of FlyDSL: shapes, strides, and coordinate mappings are
+      explicit, composable IR objects (inspired by CuTe) that make tiling, swizzling, and
+      vectorization first-class.
+    </p>
+
+    <div class="note">
+      <strong>Important:</strong> all <code>fx.*</code> layout operations generate MLIR IR and must be
+      called inside a <code>@flyc.kernel</code> or <code>@flyc.jit</code> function body. Snippets below
+      show API usage within that context, not standalone scripts.
+    </div>
+
+    <h2>Core Abstractions</h2>
+    <div class="grid cols-3">
+      <div class="card"><h3>Shape</h3><p>The extent of each dimension, e.g. <code>(M, N)</code>. Encoded as an <code>!fly.int_tuple</code> — can be nested.</p></div>
+      <div class="card"><h3>Stride</h3><p>The distance between elements in memory, e.g. <code>(1, M)</code> for column-major.</p></div>
+      <div class="card"><h3>Layout</h3><p>A <code>(Shape, Stride)</code> pair that maps a logical <strong>Coordinate</strong> to a physical linear <strong>Index</strong>.</p></div>
+    </div>
+
+    <div class="note tip">
+      <strong>The fundamental formula:</strong>
+      <code>Index = dot(Coord, Stride) = &Sigma; c<sub>i</sub> &middot; s<sub>i</sub></code>
+    </div>
+
+    <h2>Core Types (Fly dialect)</h2>
+    <table>
+      <thead><tr><th>Type</th><th>MLIR syntax</th><th>Description</th></tr></thead>
+      <tbody>
+        <tr><td><code>!fly.int_tuple</code></td><td><code>&lt;(8, 16)&gt;</code></td><td>Integer tuple — can be nested</td></tr>
+        <tr><td><code>!fly.layout</code></td><td><code>&lt;(8, 16):(1, 8)&gt;</code></td><td>Layout = (Shape, Stride) pair</td></tr>
+        <tr><td><code>!fly.pointer</code></td><td><code>&lt;f16&gt;</code></td><td>Typed pointer</td></tr>
+        <tr><td><code>!fly.memref</code></td><td><code>&lt;...&gt;</code></td><td>Memory reference with layout</td></tr>
+        <tr><td><code>!fly.swizzle</code></td><td><code>&lt;...&gt;</code></td><td>Swizzle descriptor</td></tr>
+        <tr><td><code>!fly.copy_atom</code></td><td><code>_universal_copy&lt;...&gt;</code></td><td>Copy atom type</td></tr>
+        <tr><td><code>!fly.mma_atom</code></td><td><code>_universal_fma&lt;...&gt;</code></td><td>MMA atom type</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Construction</h2>
+    <pre><code><span class="k">import</span> flydsl.expr <span class="k">as</span> fx
+
+<span class="c"># Shapes, strides, layouts (static constants auto-materialized)</span>
+shape  = fx.<span class="f">make_shape</span>(<span class="n">8</span>, <span class="n">16</span>)            <span class="c"># !fly.int_tuple&lt;(8, 16)&gt;</span>
+stride = fx.<span class="f">make_stride</span>(<span class="n">1</span>, <span class="n">8</span>)            <span class="c"># !fly.int_tuple&lt;(1, 8)&gt;</span>
+layout = fx.<span class="f">make_layout</span>(shape, stride)   <span class="c"># !fly.layout&lt;(8, 16):(1, 8)&gt;</span>
+
+<span class="c"># Shorthand — pass Python tuples directly</span>
+layout = fx.<span class="f">make_layout</span>((<span class="n">8</span>, <span class="n">16</span>), (<span class="n">1</span>, <span class="n">8</span>))
+
+<span class="c"># Ordered layout — column-major vs row-major</span>
+col_major = fx.<span class="f">make_ordered_layout</span>((M, N), order=(<span class="n">0</span>, <span class="n">1</span>))
+row_major = fx.<span class="f">make_ordered_layout</span>((M, N), order=(<span class="n">1</span>, <span class="n">0</span>))
+
+<span class="c"># Nested shapes &amp; identity</span>
+nested   = fx.<span class="f">make_shape</span>(<span class="n">9</span>, (<span class="n">4</span>, <span class="n">8</span>))      <span class="c"># (9, (4, 8))</span>
+identity = fx.<span class="f">make_identity_tensor</span>((M, N))</code></pre>
+
+    <h2>Coordinate Mapping</h2>
+    <p>The fundamental operation: mapping between logical coordinates and physical memory indices.</p>
+    <pre><code>idx   = fx.<span class="f">crd2idx</span>(coord, layout)   <span class="c"># coordinate → linear index</span>
+coord = fx.<span class="f">idx2crd</span>(idx, layout)     <span class="c"># linear index → coordinate</span></code></pre>
+    <div class="note">
+      <strong>Worked example</strong> — layout <code>((8,16),(1,8))</code> (8×16, column-major):<br>
+      <code>crd2idx((3, 5)) = 3&middot;1 + 5&middot;8 = 43</code><br>
+      <code>idx2crd(43)   = (43 % 8, 43 / 8) = (3, 5)</code>
+    </div>
+
+    <h2>Query Operations</h2>
+    <table>
+      <thead><tr><th>Op</th><th>Meaning</th><th>Example</th></tr></thead>
+      <tbody>
+        <tr><td><code>size(x)</code></td><td>Product of all dimensions</td><td><code>size((8,16)) = 128</code></td></tr>
+        <tr><td><code>cosize(layout)</code></td><td>Max index + 1 (codomain size)</td><td><code>128</code></td></tr>
+        <tr><td><code>get_shape / get_stride</code></td><td>Extract component from layout</td><td>→ <code>!fly.int_tuple</code></td></tr>
+        <tr><td><code>get(x, i)</code></td><td>Extract i-th mode</td><td><code>get((8,16),0) = 8</code></td></tr>
+        <tr><td><code>rank(x)</code></td><td>Number of top-level modes</td><td><code>rank((8,16)) = 2</code></td></tr>
+        <tr><td><code>depth(x)</code></td><td>Nesting depth</td><td><code>depth((8,(4,2))) = 2</code></td></tr>
+      </tbody>
+    </table>
+
+    <h2>Algebra</h2>
+    <div class="grid cols-2">
+      <div class="card"><h3>composition(A, B)</h3><p>Compose layouts: <code>result(x) = A(B(x))</code> — maps through B first, then A. Used to apply a permutation or tile coordinate mapping to a memory layout.</p></div>
+      <div class="card"><h3>complement(tiler, size)</h3><p>The "remaining" modes not covered by the tiler, up to <code>size</code> elements. Building block for <code>logical_divide</code>.</p></div>
+      <div class="card"><h3>coalesce(layout)</h3><p>Simplify by flattening nested modes and combining adjacent ones. Preserves total size and the index mapping.</p></div>
+      <div class="card"><h3>right_inverse(layout)</h3><p>Right inverse of a layout mapping.</p></div>
+      <div class="card"><h3>recast_layout(ly, old, new)</h3><p>Adjust a layout for a type-width change, e.g. FP16 → FP8 (<code>old=16, new=8</code>).</p></div>
+    </div>
+
+    <h2>Products &amp; Divides</h2>
+    <p>Products combine two layouts into a larger one; divides partition a layout into "tile" and "rest"
+       dimensions. All take <code>(layout, tiler)</code>.</p>
+    <div class="grid cols-2">
+      <div>
+        <h3>Products</h3>
+        <table>
+          <tbody>
+            <tr><td><code>logical_product</code></td><td>Mode-wise concatenation (most basic)</td></tr>
+            <tr><td><code>zipped_product</code></td><td>Interleaves modes from layout &amp; tiler</td></tr>
+            <tr><td><code>tiled_product</code></td><td>Hierarchical tiled structure</td></tr>
+            <tr><td><code>flat_product</code></td><td>Flattened result</td></tr>
+            <tr><td><code>raked_product</code></td><td>Raked / interleaved access pattern</td></tr>
+            <tr><td><code>blocked_product</code></td><td>Blocked access pattern</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div>
+        <h3>Divides</h3>
+        <table>
+          <tbody>
+            <tr><td><code>logical_divide</code></td><td>Basic partitioning (uses <code>complement</code>)</td></tr>
+            <tr><td><code>zipped_divide</code></td><td>Zipped division semantics</td></tr>
+            <tr><td><code>tiled_divide</code></td><td>Hierarchical tiled division</td></tr>
+            <tr><td><code>flat_divide</code></td><td>Flattened division</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <h2>Copy Atoms &amp; MMA Atoms</h2>
+    <p>Atoms are the hardware primitives the layout algebra schedules onto threads and values.</p>
+    <pre><code><span class="c"># Copy atom = (copy_op_type, elem_type)</span>
+copy_atom = fx.<span class="f">make_copy_atom</span>(fx.rocdl.<span class="f">BufferCopy128b</span>(), fx.Float32)
+
+<span class="c"># MMA atom — MFMA 16x16x32 on fp8</span>
+mma_atom  = fx.<span class="f">make_mma_atom</span>(fx.rocdl.<span class="f">MFMA</span>(<span class="n">16</span>, <span class="n">16</span>, <span class="n">32</span>, fx.Float8E4M3FNUZ))
+
+<span class="c"># Build thread-value layout, then a tiled copy / tiled MMA</span>
+tiler_mn, layout_tv = fx.<span class="f">make_layout_tv</span>(thr_layout, val_layout)
+tiled_copy = fx.<span class="f">make_tiled_copy</span>(copy_atom, layout_tv, tile_mn)
+tiled_mma  = fx.<span class="f">make_tiled_mma</span>(mma_atom, atom_layout)
+
+<span class="c"># Per-thread partition + execute</span>
+thr_copy = tiled_copy.<span class="f">get_slice</span>(tid)
+src = thr_copy.<span class="f">partition_S</span>(src_tensor)
+dst = thr_copy.<span class="f">partition_D</span>(dst_tensor)
+fx.<span class="f">copy</span>(copy_atom, src, dst)            <span class="c"># with optional pred= mask</span>
+fx.<span class="f">gemm</span>(mma_atom, d, a, b, c)            <span class="c"># D = A * B + C</span></code></pre>
+
+    <h3>Copy atom types</h3>
+    <p>
+      <span class="pill">UniversalCopy128b / 64b / 32b</span>
+      <span class="pill acc">rocdl.BufferCopy128b / 64b / 32b</span>
+      <span class="pill">UniversalCopy(bits)</span>
+    </p>
+
+    <h2>Decision Tree</h2>
+    <pre><code>Which layout operation do I need?
+
+├── Creating a layout?
+│   ├── From shape + stride        → make_layout(shape, stride)
+│   ├── Identity                    → make_identity_layout(shape)
+│   └── Reuse component + new stride→ make_layout(get_shape(l), new_stride)
+├── Querying?
+│   ├── Total elements             → size(layout)
+│   ├── Extract component           → get_shape / get_stride
+│   └── Number of modes             → rank(layout)
+├── Coordinate mapping?
+│   ├── Coord → index               → crd2idx(coord, layout)
+│   └── Index → coord               → idx2crd(idx, layout)
+├── Combining layouts?
+│   ├── Sequential mapping          → composition(A, B)
+│   ├── Extending threads           → logical/raked/blocked_product
+│   └── Simplifying                 → coalesce(layout)
+├── Partitioning / tiling?
+│   ├── Split layout                → logical/zipped_divide
+│   └── Hierarchical tile           → tiled_divide
+└── Type width change?
+    └── recast_layout(layout, old_bits, new_bits)</code></pre>
+
+    <div class="footer">Source: <code>docs/layout_system_guide.md</code>, <code>docs/cute_layout_algebra_guide.md</code> ·
+      <code>python/flydsl/expr/primitive.py</code>, <code>lib/Dialect/Fly/</code></div>
+  </main>
+</div>
+</body>
+</html>

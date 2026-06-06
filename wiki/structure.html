@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Repository Structure — FlyDSL Wiki</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="index.html"><span class="logo">Fly</span> FlyDSL</a>
+    <p class="tagline">Flexible Layout Python DSL</p>
+    <nav>
+      <div class="nav-group">
+        <h4>Start</h4>
+        <a href="index.html">Overview</a>
+        <a href="structure.html" class="active">Repository Structure</a>
+      </div>
+      <div class="nav-group">
+        <h4>Core Concepts</h4>
+        <a href="architecture.html">Architecture &amp; Pipeline</a>
+        <a href="layout-system.html">Layout System</a>
+      </div>
+      <div class="nav-group">
+        <h4>Building Kernels</h4>
+        <a href="kernel-authoring.html">Kernel Authoring</a>
+        <a href="kernels.html">Pre-built Kernels</a>
+        <a href="testing.html">Testing &amp; Benchmarks</a>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="content">
+    <div class="crumbs"><a href="index.html">Overview</a> / Repository Structure</div>
+    <h1>Repository Structure</h1>
+    <p class="lead">
+      Where the Python front-end, C++ MLIR dialects, kernels, and tests live — and how they connect.
+    </p>
+
+    <h2>Top-Level Map</h2>
+    <pre class="tree"><span class="dir">FlyDSL/</span>
+├── <span class="dir">python/</span>
+│   ├── <span class="dir">flydsl/</span>                  <span class="cmt"># Python DSL core</span>
+│   │   ├── <span class="dir">expr/</span>              <span class="cmt"># DSL ops: primitive, typing, arith, vector, gpu, math, rocdl, buffer_ops</span>
+│   │   ├── <span class="dir">compiler/</span>          <span class="cmt"># @flyc.kernel / @flyc.jit, AST rewriting, JIT cache, backends</span>
+│   │   ├── <span class="dir">runtime/</span>           <span class="cmt"># device runtime &amp; GPU arch detection</span>
+│   │   ├── <span class="dir">utils/</span>             <span class="cmt"># EnvManager, SmemAllocator, logger</span>
+│   │   └── autotune.py        <span class="cmt"># @autotune, Config</span>
+│   └── <span class="dir">mlir_flydsl/</span>          <span class="cmt"># MLIR Python binding package source</span>
+├── <span class="dir">include/flydsl/</span>           <span class="cmt"># C++ TableGen headers for Fly / FlyROCDL dialects &amp; passes</span>
+├── <span class="dir">lib/</span>                      <span class="cmt"># C++ dialect impl, conversions, runtime wrappers, Python bindings</span>
+├── <span class="dir">tools/</span>                    <span class="cmt"># fly-opt</span>
+├── <span class="dir">kernels/</span>                  <span class="cmt"># Production kernels, importable as kernels.*</span>
+├── <span class="dir">tests/</span>
+│   ├── <span class="dir">kernels/</span>             <span class="cmt"># GPU correctness / benchmark harnesses</span>
+│   ├── <span class="dir">unit/</span>               <span class="cmt"># Python compiler, runtime, layout tests</span>
+│   ├── <span class="dir">system/</span>             <span class="cmt"># Cross-cutting compile/system tests</span>
+│   ├── <span class="dir">mlir/</span>               <span class="cmt"># FileCheck tests (scripts/run_tests.sh)</span>
+│   └── <span class="dir">python/examples/</span>    <span class="cmt"># Pytest coverage for examples</span>
+├── <span class="dir">examples/</span>                 <span class="cmt"># 01-vectorAdd … 04-preshuffle_gemm</span>
+├── <span class="dir">scripts/</span>                  <span class="cmt"># build, test, benchmark, wheel, debug helpers</span>
+├── <span class="dir">docs/</span>                     <span class="cmt"># Sphinx documentation source</span>
+├── <span class="dir">thirdparty/</span>               <span class="cmt"># vendored dlpack and tvm-ffi</span>
+└── <span class="dir">build-fly/</span>                <span class="cmt"># Generated build output; do not edit</span></pre>
+
+    <h2>Python Front-End <span class="muted">(<code>python/flydsl/</code>)</span></h2>
+    <table>
+      <thead><tr><th>Package</th><th>Responsibility</th><th>Notable files</th></tr></thead>
+      <tbody>
+        <tr><td><code>compiler/</code></td><td>Trace-based JIT</td><td><code>jit_function.py</code> (@jit, MlirCompiler), <code>kernel_function.py</code> (@kernel, KernelLauncher), <code>jit_executor.py</code> (JITCFunction), <code>ast_rewriter.py</code>, <code>backends/rocm.py</code></td></tr>
+        <tr><td><code>expr/</code></td><td>DSL expression ops</td><td><code>primitive.py</code> (layout algebra), <code>derived.py</code> (CopyAtom/MmaAtom/TiledCopy), <code>typing.py</code>, <code>arith.py</code>, <code>vector.py</code>, <code>gpu.py</code>, <code>buffer_ops.py</code>, <code>rocdl.py</code></td></tr>
+        <tr><td><code>runtime/</code></td><td>Device runtime</td><td><code>device.py</code> (<code>get_rocm_arch()</code>, <code>is_rdna_arch()</code>)</td></tr>
+        <tr><td><code>utils/</code></td><td>Support</td><td><code>env.py</code> (EnvManager), <code>smem_allocator.py</code>, <code>logger.py</code></td></tr>
+      </tbody>
+    </table>
+
+    <h2>C++ Dialects &amp; Compiler <span class="muted">(<code>include/flydsl/</code>, <code>lib/</code>)</span></h2>
+    <div class="grid cols-2">
+      <div class="card"><h3>Fly dialect <span class="pill acc">fly</span></h3><p>The layout IR. Declarations in <code>include/flydsl/Dialect/Fly/IR/</code>: <code>FlyDialect.td</code>, <code>FlyOps.td</code> (make_shape, crd2idx, composition…), <code>FlyTypeDefs.td</code>, <code>FlyAttrDefs.td</code>, <code>FlyInterfaces.td</code>. Transforms in <code>Transforms/Passes.td</code>. Impl in <code>lib/Dialect/Fly/</code>; algorithms in <code>Utils/LayoutUtils.h</code>.</p></div>
+      <div class="card"><h3>FlyROCDL dialect <span class="pill pur">fly_rocdl</span></h3><p>Target copy/MMA atoms. <code>include/flydsl/Dialect/FlyROCDL/IR/</code>: <code>Dialect.td</code>, <code>CopyAtom.td</code>, <code>MmaAtom.td</code>. Impl in <code>lib/Dialect/FlyROCDL/</code> — CDNA3 MFMA, CDNA3 BufferCopy, CDNA4 LDS-read-transpose.</p></div>
+      <div class="card"><h3>Conversion <span class="pill org">FlyToROCDL</span></h3><p><code>lib/Conversion/FlyToROCDL/</code> — lowers Fly ops to MLIR upstream + ROCDL dialects (copy atoms → <code>rocdl.buffer_load/store</code>, MMA atoms → <code>rocdl.mfma.*</code>).</p></div>
+      <div class="card"><h3>Runtime &amp; bindings</h3><p><code>lib/Runtime/ROCm/</code> — ROCm runtime wrappers. <code>lib/Bindings/Python/</code> and <code>lib/CAPI/</code> — C API + Python bindings. <code>tools/fly-opt</code> — standalone IR opt driver for lit tests.</p></div>
+    </div>
+
+    <div class="note tip">
+      <strong>Atom architecture:</strong> each <code>MmaOp</code>/<code>CopyOp</code> type plugs into the generic
+      <code>!fly.mma_atom&lt;...&gt;</code> / <code>!fly.copy_atom&lt;...&gt;</code> wrapper through
+      <code>Fly_MmaOpTypeInterface</code> / <code>Fly_CopyOpTypeInterface</code>, and lowers to a backend
+      dialect (ROCDL/LLVM/…) via the <code>emitAtomCall</code> / <code>emitAtomCallSSA</code> contract.
+      <code>FlyROCDL</code> is the reference backend for adding new targets.
+    </div>
+
+    <h2>Build &amp; Test Commands</h2>
+    <pre><code>bash scripts/build_llvm.sh -j64     <span class="c"># build LLVM/MLIR once (~30 min)</span>
+bash scripts/build.sh -j64          <span class="c"># build FlyDSL C++ + Python bindings (~5 min)</span>
+pip install -e .                    <span class="c"># editable Python install</span>
+
+bash scripts/run_tests.sh           <span class="c"># pytest + examples + MLIR FileCheck</span>
+RUN_TESTS_FULL=<span class="n">1</span> bash scripts/run_tests.sh  <span class="c"># include large_shape tests</span>
+bash scripts/run_benchmark.sh       <span class="c"># performance benchmarks</span></code></pre>
+    <div class="note warn">
+      <strong>Don't edit generated output:</strong> never touch <code>build-fly/python_packages/</code>,
+      generated <code>_mlir</code> bindings, or other build artifacts. Avoid <code>thirdparty/</code>
+      unless a task explicitly requires it.
+    </div>
+
+    <h2>Examples</h2>
+    <table>
+      <thead><tr><th>File</th><th>Demonstrates</th></tr></thead>
+      <tbody>
+        <tr><td><code>examples/01-vectorAdd.py</code></td><td>Vector addition with layout algebra</td></tr>
+        <tr><td><code>examples/02-tiledCopy.py</code></td><td>Tiled copy with partitioned tensors</td></tr>
+        <tr><td><code>examples/03-tiledMma.py</code></td><td>Tiled MMA (GEMM) with MFMA atoms</td></tr>
+        <tr><td><code>examples/04-preshuffle_gemm.py</code></td><td>Preshuffle GEMM end-to-end</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Code Style</h2>
+    <p>
+      <span class="pill">Python: black 120 · ruff E/W/F/I</span>
+      <span class="pill">C++: LLVM style · ColumnLimit 100 · C++17</span>
+      <span class="pill">isort: flydsl = first-party</span>
+    </p>
+
+    <div class="footer">Source: <code>CLAUDE.md</code>, <code>README.md</code>, <code>docs/architecture_guide.md</code></div>
+  </main>
+</div>
+</body>
+</html>

@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kernel Authoring — FlyDSL Wiki</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="index.html"><span class="logo">Fly</span> FlyDSL</a>
+    <p class="tagline">Flexible Layout Python DSL</p>
+    <nav>
+      <div class="nav-group">
+        <h4>Start</h4>
+        <a href="index.html">Overview</a>
+        <a href="structure.html">Repository Structure</a>
+      </div>
+      <div class="nav-group">
+        <h4>Core Concepts</h4>
+        <a href="architecture.html">Architecture &amp; Pipeline</a>
+        <a href="layout-system.html">Layout System</a>
+      </div>
+      <div class="nav-group">
+        <h4>Building Kernels</h4>
+        <a href="kernel-authoring.html" class="active">Kernel Authoring</a>
+        <a href="kernels.html">Pre-built Kernels</a>
+        <a href="testing.html">Testing &amp; Benchmarks</a>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="content">
+    <div class="crumbs"><a href="index.html">Overview</a> / Kernel Authoring</div>
+    <h1>Kernel Authoring</h1>
+    <p class="lead">
+      Writing GPU kernels with FlyDSL: the <code>@flyc.kernel</code> / <code>@flyc.jit</code> pattern,
+      parameter types, thread hierarchy, the expression API, control flow, shared memory, and launch config.
+    </p>
+
+    <h2>The Basic Pattern</h2>
+    <pre><code><span class="k">import</span> flydsl.compiler <span class="k">as</span> flyc
+<span class="k">import</span> flydsl.expr <span class="k">as</span> fx
+<span class="k">from</span> flydsl.expr <span class="k">import</span> gpu
+
+<span class="d">@flyc.kernel</span>
+<span class="k">def</span> <span class="f">vec_add_kernel</span>(A: fx.Tensor, B: fx.Tensor, C: fx.Tensor, N: fx.Constexpr[<span class="k">int</span>]):
+    tid = gpu.thread_idx.x
+    bid = gpu.block_idx.x
+    idx = bid * <span class="n">256</span> + tid
+    <span class="c"># ... kernel body using fx.*, ArithValue, Vector, buffer ops ...</span>
+
+<span class="d">@flyc.jit</span>
+<span class="k">def</span> <span class="f">vec_add</span>(A: fx.Tensor, B: fx.Tensor, C: fx.Tensor, N: fx.Constexpr[<span class="k">int</span>],
+            stream: fx.Stream = fx.<span class="f">Stream</span>(<span class="k">None</span>)):
+    <span class="f">vec_add_kernel</span>(A, B, C, N).<span class="f">launch</span>(grid=(N // <span class="n">256</span>,), block=(<span class="n">256</span>,), stream=stream)
+
+<span class="c"># Usage</span>
+<span class="k">import</span> torch
+A = torch.<span class="f">randn</span>(<span class="n">1024</span>, device=<span class="s">"cuda"</span>, dtype=torch.float32)
+B = torch.<span class="f">empty_like</span>(A)
+<span class="f">vec_add</span>(A, B, <span class="n">1024</span>)</code></pre>
+
+    <h2>Parameter Types</h2>
+    <table>
+      <thead><tr><th>Type</th><th>Role</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td><code>fx.Tensor</code></td><td>GPU tensor argument</td><td>PyTorch tensor → memref descriptor via DLPack (<code>TensorAdaptor</code>)</td></tr>
+        <tr><td><code>fx.Constexpr[T]</code></td><td>Compile-time constant</td><td>Embedded in IR; different values → separate cache entries</td></tr>
+        <tr><td><code>fx.Int32</code></td><td>Runtime integer</td><td>Python <code>int</code> auto-converted via <code>JitArgumentRegistry</code></td></tr>
+        <tr><td><code>fx.Stream</code></td><td>CUDA/HIP stream</td><td>Async launch; default stream if omitted</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Thread / Block Hierarchy</h2>
+    <pre><code><span class="k">from</span> flydsl.expr <span class="k">import</span> gpu
+
+tid_x = gpu.thread_idx.x      <span class="c"># thread index in workgroup (Int32)</span>
+bid_x = gpu.block_idx.x       <span class="c"># block (workgroup) index in grid</span>
+bdim  = gpu.block_dim.x       <span class="c"># block dimension</span>
+gdim  = gpu.grid_dim.x        <span class="c"># grid dimension</span>
+raw   = gpu.<span class="f">thread_id</span>(<span class="s">"x"</span>)     <span class="c"># low-level raw ir.Value</span></code></pre>
+
+    <h2>Expression API <span class="muted">(<code>flydsl.expr</code>)</span></h2>
+    <div class="grid cols-2">
+      <div class="card"><h3>Arithmetic &amp; numeric</h3><p><code>fx.Index(42)</code>, <code>fx.Float32(3.14)</code>, <code>fx.Int32(0xFF)</code>; operator overloading for <code>+ * // % &amp; ^ &lt;&lt;</code>; <code>cond.select(t, f)</code>.</p></div>
+      <div class="card"><h3>Vectors</h3><p><code>Vec.from_elements([...], fx.Float32)</code>, <code>vec.store(memref, [idx])</code>, <code>vec[i]</code>, <code>vec.bitcast(fx.Int32)</code>, <code>vec.to(fx.BFloat16)</code>.</p></div>
+      <div class="card"><h3>Buffer ops</h3><p><code>buffer_ops.create_buffer_resource(memref)</code>, <code>buffer_load(rsrc, off, vec_width=4)</code>, <code>buffer_store(...)</code> — AMD buffer intrinsics for efficient global access.</p></div>
+      <div class="card"><h3>ROCm intrinsics</h3><p><code>rocdl.make_buffer_tensor(A)</code>, <code>rocdl.MFMA(m,n,k,...)</code>, the <code>mfma_*</code> family, <code>rocdl.exp2 / rcp</code>, and <code>sched_*</code> scheduling barriers.</p></div>
+      <div class="card"><h3>GPU ops</h3><p><code>gpu.barrier()</code> (workgroup sync), <code>gpu.smem_space()</code> address-space attribute.</p></div>
+      <div class="card"><h3>MFMA instructions</h3><p>Signature <code>(result_type, [a, b, c, cbsz, abid, blgp])</code>: e.g. <code>mfma_f32_16x16x16f16</code>, <code>mfma_f32_16x16x32_fp8_fp8</code>, <code>mfma_scale_f32_16x16x128_f8f6f4</code> (gfx950).</p></div>
+    </div>
+
+    <h2>Control Flow</h2>
+    <p>The <code>ASTRewriter</code> transforms Python loops/ifs into MLIR <code>scf</code> ops automatically.</p>
+    <pre><code><span class="d">@flyc.kernel</span>
+<span class="k">def</span> <span class="f">my_kernel</span>(data: fx.Tensor, N: fx.Constexpr[<span class="k">int</span>]):
+    <span class="k">for</span> i <span class="k">in</span> <span class="f">range_constexpr</span>(N):       <span class="c"># compile-time unrolled</span>
+        ...
+    <span class="k">for</span> i <span class="k">in</span> <span class="f">range</span>(runtime_value):   <span class="c"># scf.for runtime loop</span>
+        ...
+    tile = <span class="f">const_expr</span>(N // <span class="n">4</span>)         <span class="c"># mark value compile-time constant</span></code></pre>
+    <div class="note warn">
+      <strong>Tracing rules:</strong> keep a single explicit exit path (avoid early/branch-local
+      <code>return</code> / <code>yield</code>); don't define a value only inside an <code>if</code>/<code>else</code>
+      and use it after; nested helpers may read captured values but should not mutate them. Use
+      <code>range(start, stop, step, init=[...])</code> for loop-carried <code>scf.for</code> state.
+    </div>
+
+    <h2>Shared Memory (LDS)</h2>
+    <pre><code><span class="k">from</span> flydsl.utils.smem_allocator <span class="k">import</span> SmemAllocator
+<span class="k">from</span> flydsl.expr.typing <span class="k">import</span> T
+
+allocator = <span class="f">SmemAllocator</span>(<span class="k">None</span>, arch=<span class="s">"gfx942"</span>, global_sym_name=<span class="s">"smem0"</span>)
+lds_a = allocator.<span class="f">allocate_array</span>(T.f16, <span class="n">8192</span>)
+lds_b = allocator.<span class="f">allocate_array</span>(T.f16, <span class="n">8192</span>)
+
+<span class="c"># Inside kernel: base pointer + typed views</span>
+base    = allocator.<span class="f">get_base</span>()
+a_ptr   = <span class="f">lds_a</span>(base)              <span class="c"># SmemPtr</span>
+val     = a_ptr.<span class="f">load</span>([idx])
+a_ptr.<span class="f">store</span>(val, [idx])
+
+<span class="c"># Finalize in the GPU module body (for @flyc.kernel style)</span>
+comp_ctx = CompilationContext.<span class="f">get_current</span>()
+<span class="k">with</span> ir.<span class="f">InsertionPoint</span>(comp_ctx.gpu_module_body):
+    allocator.<span class="f">finalize</span>()</code></pre>
+    <table>
+      <thead><tr><th>Arch</th><th>LDS per CU</th></tr></thead>
+      <tbody>
+        <tr><td><code>gfx942</code> (MI300X)</td><td>64 KB</td></tr>
+        <tr><td><code>gfx950</code> (MI350/MI355X)</td><td>160 KB</td></tr>
+        <tr><td><code>gfx1201</code> (R9700)</td><td>64 KB</td></tr>
+        <tr><td><code>gfx1250</code> (MI450)</td><td>320 KB</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Launch Configuration</h2>
+    <pre><code><span class="f">my_kernel</span>(data).<span class="f">launch</span>(
+    grid=(num_blocks_x, num_blocks_y, num_blocks_z),
+    block=(threads_x, threads_y, threads_z),
+    smem=shared_mem_bytes,    <span class="c"># dynamic shared memory</span>
+    stream=stream,            <span class="c"># CUDA/HIP stream</span>
+)</code></pre>
+    <p>Grid/block dims accept <code>int</code> (static), <code>ir.Value</code> (dynamic), or a tuple of 1–3
+       values (missing dims default to 1).</p>
+
+    <h2>Caching</h2>
+    <p>JIT functions cache automatically: an in-memory cache keyed by argument type signature, plus a
+       disk cache in <code>~/.flydsl/cache/</code>. The cache key includes source-code hash, dependency
+       sources, closure values, FlyDSL version, and LLVM version. It invalidates when source, argument
+       types, <code>Constexpr</code> values, or tool versions change.</p>
+    <pre><code><span class="c"># Disable disk cache (e.g. when changing C++ passes / non-closure helpers)</span>
+FLYDSL_RUNTIME_ENABLE_CACHE=<span class="n">0</span> python my_script.py   <span class="c"># or: rm -rf ~/.flydsl/cache</span></code></pre>
+
+    <h2>Decision Tree</h2>
+    <pre><code>Writing a new kernel?
+├── Simple element-wise?  → @flyc.kernel + @flyc.jit, thread_idx.x  (test_vec_add.py)
+├── Reduction (norm/softmax)? → warp/block reduce from kernels_common.py
+├── Matrix multiply (GEMM)?   → @flyc.kernel + SmemAllocator + MFMA  (preshuffle_gemm.py)
+├── Need shared memory?       → SmemAllocator + finalize() in GPU module body
+└── Compile-time specialize?  → Constexpr[T] params + range_constexpr()</code></pre>
+
+    <div class="note tip">
+      <strong>Authoring convention:</strong> prefer the layout API for new kernels —
+      <code>fx.rocdl.make_buffer_tensor()</code> plus logical layout ops and <code>fx.copy_atom_call</code>.
+      Raw <code>buffer_ops.create_buffer_resource()</code> / manual byte offsets are legacy.
+    </div>
+
+    <div class="footer">Source: <code>docs/kernel_authoring_guide.md</code> · <code>python/flydsl/compiler/</code>, <code>python/flydsl/expr/</code></div>
+  </main>
+</div>
+</body>
+</html>

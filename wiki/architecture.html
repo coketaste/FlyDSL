@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Architecture &amp; Pipeline — FlyDSL Wiki</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="index.html"><span class="logo">Fly</span> FlyDSL</a>
+    <p class="tagline">Flexible Layout Python DSL</p>
+    <nav>
+      <div class="nav-group">
+        <h4>Start</h4>
+        <a href="index.html">Overview</a>
+        <a href="structure.html">Repository Structure</a>
+      </div>
+      <div class="nav-group">
+        <h4>Core Concepts</h4>
+        <a href="architecture.html" class="active">Architecture &amp; Pipeline</a>
+        <a href="layout-system.html">Layout System</a>
+      </div>
+      <div class="nav-group">
+        <h4>Building Kernels</h4>
+        <a href="kernel-authoring.html">Kernel Authoring</a>
+        <a href="kernels.html">Pre-built Kernels</a>
+        <a href="testing.html">Testing &amp; Benchmarks</a>
+      </div>
+    </nav>
+  </aside>
+
+  <main class="content">
+    <div class="crumbs"><a href="index.html">Overview</a> / Architecture &amp; Pipeline</div>
+    <h1>Architecture &amp; Compilation Pipeline</h1>
+    <p class="lead">
+      How a Python function decorated with <code>@flyc.jit</code> becomes a cached AMD GPU binary:
+      tracing, the three-stage MLIR pass pipeline, and the JIT runtime.
+    </p>
+
+    <h2>End-to-End Flow</h2>
+    <p>The user-facing API lives in <code>python/flydsl/</code>. Kernel authors use decorators with
+       expression ops from <code>flydsl.expr</code>; the compiler traces, generates Fly IR, and lowers it.</p>
+
+    <div class="flow">
+      <div class="flow-step"><div class="step-title">1 · Python function</div><div class="step-sub">@flyc.kernel / @flyc.jit</div></div>
+      <div class="flow-arrow">▼ &nbsp;AST rewriting</div>
+      <div class="flow-step"><div class="step-title">2 · Transformed function</div><div class="step-sub">for/if → scf.for / scf.if · const_expr() folded</div></div>
+      <div class="flow-arrow">▼ &nbsp;Tracing (execute body in MLIR context)</div>
+      <div class="flow-step"><div class="step-title">3 · MLIR module</div><div class="step-sub">fly, gpu, arith, scf, memref, vector dialects</div></div>
+      <div class="flow-arrow">▼ &nbsp;MlirCompiler.compile()</div>
+      <div class="flow-step"><div class="step-title">4 · Staged pass pipeline</div><div class="step-sub">Fly → ROCDL → LLVM → fatbin (see below)</div></div>
+      <div class="flow-arrow">▼</div>
+      <div class="flow-step"><div class="step-title">5 · JITCFunction</div><div class="step-sub">MLIR ExecutionEngine wrapper · cached to disk</div></div>
+    </div>
+
+    <h2>The Three-Stage Pass Pipeline</h2>
+    <p>
+      Built by <code>RocmBackend._pipeline_parts()</code> in
+      <code>python/flydsl/compiler/backends/rocm.py</code>. The orchestrator
+      <code>_pipeline_fragments_for_mode()</code> in <code>jit_function.py</code> decides whether to run
+      the pipeline as one combined pass list or split it for external LLVM codegen (where Stages A &amp; B
+      run with the bundled MLIR runtime, and only Stage C uses the external toolchain).
+    </p>
+
+    <div class="stage">
+      <div class="stage-head">Stage A — <code>pre_binary_fragments</code> <span class="badge">Fly dialect → ROCDL</span></div>
+      <div class="stage-body">
+        <div class="pass"><b>fly-rewrite-func-signature</b> — lower DSL types at func / SCF boundaries to packed LLVM structs, reconstruct in body</div>
+        <div class="pass"><b>fly-canonicalize</b> — fold <code>!fly.layout</code> algebra when shapes are static</div>
+        <div class="pass"><b>fly-layout-lowering</b> — lower layout algebra (crd2idx, partitions, divides) to arith + vector</div>
+        <div class="pass"><b>fly-int-swizzle-simplify</b> — simplify swizzle-shaped arith from applySwizzle</div>
+        <div class="pass"><b>canonicalize</b> — standard MLIR constant folding</div>
+        <div class="pass"><b>fly-convert-atom-call-to-ssa-form</b> — copy/mma atom calls → SSA form</div>
+        <div class="pass"><b>fly-promote-regmem-to-vectorssa</b> — register tensors → vector SSA values</div>
+        <div class="pass"><b>convert-fly-to-rocdl</b> — copy atoms → <code>rocdl.buffer_load/store</code>; MMA atoms → <code>rocdl.mfma.*</code></div>
+        <div class="pass"><b>canonicalize</b> — second round after ROCDL lowering</div>
+        <div class="pass"><b>gpu.module(</b>convert-scf-to-cf, cse, convert-gpu-to-rocdl{chipset}, fly-rocdl-cluster-attr<b>)</b></div>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-head">Stage B — <code>binary_prep_fragments</code> <span class="badge">→ LLVM dialect</span></div>
+      <div class="stage-body">
+        <div class="pass"><b>rocdl-attach-target</b>{chip=gfxNNN} — attach <code>#rocdl.target</code> (+ fast/unsafe-math/wave64)</div>
+        <div class="pass"><b>convert-scf-to-cf</b> · <b>convert-cf-to-llvm</b> — host-side control flow → LLVM</div>
+        <div class="pass"><b>gpu-to-llvm</b>{bare-pointers host+kernels} — GPU types &amp; launcher → LLVM</div>
+        <div class="pass"><b>convert-vector / arith / func -to-llvm</b></div>
+        <div class="pass"><b>reconcile-unrealized-casts</b> — final cast cleanup</div>
+        <div class="pass c">(+ ensure-debug-info-scope-on-llvm-func when FLYDSL_DEBUG_ENABLE_DEBUG_INFO=1)</div>
+      </div>
+    </div>
+
+    <div class="stage">
+      <div class="stage-head">Stage C — <code>binary_fragment</code> <span class="badge">→ HSACO fatbin</span></div>
+      <div class="stage-body">
+        <div class="pass"><b>gpu-module-to-binary</b>{format=fatbin} — invoke LLVM AMDGPU backend, emit HSA fatbin</div>
+      </div>
+    </div>
+
+    <div class="note">
+      <strong>Note:</strong> <code>gpu-kernel-outlining</code> is <em>not</em> a runtime pass — kernel
+      outlining happens during Python tracing, when <code>@flyc.kernel</code> emits <code>gpu.func</code>
+      ops directly into a <code>gpu.container_module</code>.
+    </div>
+
+    <h2>JIT Compilation Flow</h2>
+    <p>When a <code>@flyc.jit</code> function is called:</p>
+    <table>
+      <thead><tr><th>#</th><th>Step</th><th>Detail</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td>Cache check</td><td>Look up by argument type signature (in-memory → disk)</td></tr>
+        <tr><td>2</td><td>AST rewriting</td><td><code>ASTRewriter.transform</code>: Python <code>for</code>/<code>if</code> → <code>scf.for</code>/<code>scf.if</code></td></tr>
+        <tr><td>3</td><td>MLIR module</td><td>Create <code>gpu.container_module</code> with target</td></tr>
+        <tr><td>4</td><td>Argument conversion</td><td><code>convert_to_jit_arguments</code> maps Python args → IR types</td></tr>
+        <tr><td>5</td><td>Tracing</td><td>Execute transformed body to generate MLIR ops</td></tr>
+        <tr><td>6</td><td>Kernel emission</td><td><code>@kernel</code> calls emit <code>gpu.func</code> into <code>gpu.module</code></td></tr>
+        <tr><td>7</td><td>Pipeline compile</td><td><code>MlirCompiler.compile()</code> runs the full pass pipeline</td></tr>
+        <tr><td>8</td><td>Execution</td><td><code>JITCFunction</code> wraps the MLIR ExecutionEngine</td></tr>
+        <tr><td>9</td><td>Cache store</td><td>Compiled function serialized to disk for future runs</td></tr>
+      </tbody>
+    </table>
+
+    <h2>Key Abstractions</h2>
+    <div class="grid cols-2">
+      <div class="card"><h3><code>@flyc.jit</code></h3><p>Host launcher. First call compiles; later calls with the same type signature use the cached binary. <code>Constexpr[T]</code> params become compile-time constants and affect the cache key. Composable when called inside an existing MLIR context.</p></div>
+      <div class="card"><h3><code>@flyc.kernel</code></h3><p>GPU kernel. Callable only inside a <code>@flyc.jit</code> function; returns a <code>KernelLauncher</code> — call <code>.launch()</code> to emit the launch op. Emits a <code>gpu.func</code> with the <code>gpu.kernel</code> attribute.</p></div>
+      <div class="card"><h3><code>KernelLauncher</code></h3><p>Returned by calling a <code>@kernel</code> function. <code>.launch(grid=, block=, smem=, stream=)</code> configures and emits the GPU launch.</p></div>
+      <div class="card"><h3><code>JITCFunction</code></h3><p>Wraps MLIR's <code>ExecutionEngine</code>: thread-safe lazy init, picklable for disk caching, packed calling convention via ctypes, <code>.print_ir()</code> for debugging.</p></div>
+      <div class="card"><h3><code>DslType</code> / <code>JitArgument</code></h3><p>Extensible protocols mapping Python values to MLIR. Built-ins: <code>Tensor</code>, <code>Stream</code>, <code>Int32</code>, <code>Constexpr[T]</code>. Register custom types via <code>JitArgumentRegistry</code>.</p></div>
+      <div class="card"><h3><code>ASTRewriter</code></h3><p>Transforms Python control flow at the AST level: <code>range</code>→<code>scf.for</code>, <code>range_constexpr</code>→unrolled loop, <code>if</code>→<code>scf.if</code>, <code>const_expr()</code>→compile-time constant.</p></div>
+    </div>
+
+    <h2>IR Dump Workflow</h2>
+    <p>Enable with <code>FLYDSL_DUMP_IR=1</code> to get a numbered <code>.mlir</code> file per pass:</p>
+    <pre><code><span class="c"># Dump every stage to ./dumps/</span>
+FLYDSL_DUMP_IR=<span class="n">1</span> FLYDSL_DUMP_DIR=./dumps python test_my_kernel.py</code></pre>
+    <pre><code>dumps/my_func_name/
+├── 00_origin.mlir
+├── 01_fly_rewrite_func_signature.mlir
+├── 03_fly_layout_lowering.mlir
+├── 08_convert_fly_to_rocdl.mlir
+├── 10_convert_scf_to_cf_cse_convert_gpu_to_rocdl.mlir
+├── 11_rocdl_attach_target.mlir
+├── 14_gpu_to_llvm.mlir
+├── 19_gpu_module_to_binary.mlir
+├── 20_llvm_ir.ll
+└── 21_final_isa.s        <span class="c"># AMD ISA assembly (best-effort)</span></code></pre>
+
+    <h2>Environment Variables</h2>
+    <table>
+      <thead><tr><th>Purpose</th><th>Variable</th><th>Default</th></tr></thead>
+      <tbody>
+        <tr><td>Compile backend</td><td><code>FLYDSL_COMPILE_BACKEND</code></td><td><code>rocm</code></td></tr>
+        <tr><td>Override target arch</td><td><code>ARCH</code></td><td>auto-detect</td></tr>
+        <tr><td>Optimization level</td><td><code>FLYDSL_COMPILE_OPT_LEVEL</code></td><td><code>2</code></td></tr>
+        <tr><td>Compile without execution</td><td><code>COMPILE_ONLY</code></td><td><code>0</code></td></tr>
+        <tr><td>IR dumps</td><td><code>FLYDSL_DUMP_IR</code>, <code>FLYDSL_DUMP_DIR</code></td><td><code>false</code>, <code>~/.flydsl/debug</code></td></tr>
+        <tr><td>Print IR after each pass</td><td><code>FLYDSL_DEBUG_PRINT_AFTER_ALL</code></td><td><code>false</code></td></tr>
+        <tr><td>Debug info</td><td><code>FLYDSL_DEBUG_ENABLE_DEBUG_INFO</code></td><td><code>false</code></td></tr>
+        <tr><td>JIT cache dir</td><td><code>FLYDSL_RUNTIME_CACHE_DIR</code></td><td><code>~/.flydsl/cache</code></td></tr>
+        <tr><td>Enable disk cache</td><td><code>FLYDSL_RUNTIME_ENABLE_CACHE</code></td><td><code>true</code></td></tr>
+      </tbody>
+    </table>
+    <div class="note warn">
+      <strong>Cache caveat:</strong> the JIT disk cache auto-invalidates on kernel-source and closure
+      changes. Disable it (<code>FLYDSL_RUNTIME_ENABLE_CACHE=0</code>) when debugging stale artifacts,
+      changing C++ passes, or changing helper code that isn't part of the traced closure.
+    </div>
+
+    <h3>Architecture detection priority</h3>
+    <p><code>get_rocm_arch()</code> in <code>runtime/device.py</code> checks, in order:
+       <code>FLYDSL_GPU_ARCH</code> → <code>HSA_OVERRIDE_GFX_VERSION</code> (e.g. <code>9.4.2</code>→<code>gfx942</code>)
+       → <code>rocm_agent_enumerator</code> → default <code>gfx942</code>.</p>
+
+    <div class="footer">Source: <code>docs/architecture_guide.md</code> · <code>python/flydsl/compiler/</code></div>
+  </main>
+</div>
+</body>
+</html>
